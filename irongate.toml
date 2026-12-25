@@ -1,0 +1,26 @@
+# IronGate default policy configuration
+# Mode: "enforce" (block denied calls) or "audit" (log only, allow through)
+mode = "enforce"
+redact_secrets = true
+max_payload_bytes = 1048576
+
+# Allowed workspace roots for file operations (empty = allow any non-sensitive path)
+# allowed_roots = ["D:\\MyProject"]
+
+# Explicitly blocked MCP tool names
+deny_tools = ["drop_database", "exec_raw_root"]
+
+# Explicitly blocked command substrings (case-insensitive)
+deny_commands = [
+    "rm -rf /",
+    "drop table",
+    "drop database",
+    "git push --force",
+    "git push -f",
+    "format c:",
+    "curl | sh",
+    "wget | sh",
+]
+
+# Blocked SSRF hosts / suffixes
+deny_hosts = ["169.254.169.254", "metadata.google.internal"]

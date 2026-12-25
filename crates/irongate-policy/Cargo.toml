@@ -1,0 +1,8 @@
+[package]
+name = "irongate-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+irongate-core = { path = "../irongate-core" }

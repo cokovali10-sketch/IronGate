@@ -1,0 +1,237 @@
+//! IronGate CLI — single-binary MCP Firewall & Flight Recorder.
+
+use irongate_core::{Decision, ToolCallRequest};
+use irongate_policy::{PolicyConfig, PolicyEngine};
+use irongate_proxy::{run_stdio_proxy, FirewallPipeline};
+use irongate_recorder::{verify_chain, FlightRecorder};
+use irongate_redact::SecretRedactor;
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const DEFAULT_POLICY_TOML: &str = r#"# IronGate default policy configuration
+mode = "enforce"
+redact_secrets = true
+max_payload_bytes = 1048576
+
+deny_tools = ["drop_database", "exec_raw_root"]
+
+deny_commands = [
+    "rm -rf /",
+    "drop table",
+    "drop database",
+    "git push --force",
+    "git push -f",
+    "format c:",
+    "curl | sh",
+    "wget | sh",
+]
+
+deny_hosts = ["169.254.169.254", "metadata.google.internal"]
+"#;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    match args[0].as_str() {
+        "version" | "--version" | "-V" => {
+            println!("irongate {}", VERSION);
+            ExitCode::SUCCESS
+        }
+        "help" | "--help" | "-h" => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        "init" => cmd_init(&args[1..]),
+        "redact" => cmd_redact(&args[1..]),
+        "check" => cmd_check(&args[1..]),
+        "verify-log" => cmd_verify_log(&args[1..]),
+        "proxy" => cmd_proxy(&args[1..]),
+        other => {
+            eprintln!("Unknown command: '{}'. Run `irongate help` for usage.", other);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "IronGate {} — Local-first MCP Firewall & Flight Recorder\n\n\
+USAGE:\n\
+    irongate init [path]                                  Write default irongate.toml\n\
+    irongate check <tool> <json_args> [--policy <file>]   Evaluate a tool call against policy\n\
+    irongate redact <text>                                Redact secrets from input text\n\
+    irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
+    irongate proxy [--policy <file>] [--log <file>] -- <cmd> [args...]\n\
+    irongate version                                      Print version\n",
+        VERSION
+    );
+}
+
+fn cmd_init(args: &[String]) -> ExitCode {
+    let target = args
+        .first()
+        .map(String::as_str)
+        .unwrap_or("irongate.toml");
+    let path = Path::new(target);
+    if path.exists() {
+        eprintln!("Refusing to overwrite existing file: {}", path.display());
+        return ExitCode::from(1);
+    }
+    match fs::write(path, DEFAULT_POLICY_TOML) {
+        Ok(()) => {
+            println!("Created default policy at {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Failed to write {}: {}", path.display(), e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_redact(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!("Usage: irongate redact <text>");
+        return ExitCode::from(2);
+    }
+    let input = args.join(" ");
+    let res = SecretRedactor::new().redact(&input);
+    println!("{}", res.sanitized);
+    if !res.findings.is_empty() {
+        eprintln!("Redacted {} secret(s).", res.findings.len());
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("Usage: irongate check <tool> <json_args> [--policy <file>]");
+        return ExitCode::from(2);
+    }
+    let tool = &args[0];
+    let raw_args = &args[1];
+    let policy_path = find_flag_value(&args[2..], "--policy");
+    let cfg = match policy_path {
+        Some(p) => match PolicyConfig::from_toml_file(Path::new(p)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{}", e);
+                return ExitCode::from(1);
+            }
+        },
+        None => PolicyConfig::default(),
+    };
+
+    let red = SecretRedactor::new().redact(raw_args);
+    let call = ToolCallRequest {
+        id: "check".to_string(),
+        tool_name: tool.clone(),
+        raw_arguments: red.sanitized,
+    };
+
+    let decision = PolicyEngine::new(cfg).evaluate(&call);
+    match decision {
+        Decision::Block { rule_id, severity, reason } => {
+            println!(
+                "BLOCK [{}] ({}): {} (secrets_redacted={})",
+                rule_id,
+                severity.as_str(),
+                reason,
+                red.findings.len()
+            );
+            ExitCode::from(1)
+        }
+        _ => {
+            println!("ALLOW (secrets_redacted={})", red.findings.len());
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn cmd_verify_log(args: &[String]) -> ExitCode {
+    let Some(log_path) = args.first() else {
+        eprintln!("Usage: irongate verify-log <flight.jsonl>");
+        return ExitCode::from(2);
+    };
+    match verify_chain(Path::new(log_path)) {
+        Ok(res) if res.valid => {
+            println!("VALID ({} events verified)", res.total_events);
+            ExitCode::SUCCESS
+        }
+        Ok(res) => {
+            eprintln!(
+                "TAMPERED at seq={:?}: {}",
+                res.broken_at_seq,
+                res.reason.unwrap_or_default()
+            );
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_proxy(args: &[String]) -> ExitCode {
+    let Some(sep) = args.iter().position(|a| a == "--") else {
+        eprintln!("Usage: irongate proxy [--policy <file>] [--log <file>] -- <cmd> [args...]");
+        return ExitCode::from(2);
+    };
+    let flags = &args[..sep];
+    let child_cmd = &args[sep + 1..];
+    if child_cmd.is_empty() {
+        eprintln!("Missing downstream MCP server command after `--`");
+        return ExitCode::from(2);
+    }
+
+    let cfg = match find_flag_value(flags, "--policy") {
+        Some(p) => match PolicyConfig::from_toml_file(Path::new(p)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{}", e);
+                return ExitCode::from(1);
+            }
+        },
+        None => PolicyConfig::default(),
+    };
+
+    let recorder = find_flag_value(flags, "--log").and_then(|p| {
+        match FlightRecorder::open(p) {
+            Ok(r) => Some(Arc::new(Mutex::new(r))),
+            Err(e) => {
+                eprintln!("Warning: {}", e);
+                None
+            }
+        }
+    });
+
+    let pipeline = Arc::new(FirewallPipeline::new(PolicyEngine::new(cfg), recorder));
+    match run_stdio_proxy(pipeline, &child_cmd[0], &child_cmd[1..]) {
+        Ok(code) => ExitCode::from(code as u8),
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn find_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return Some(&args[i + 1]);
+        }
+        i += 1;
+    }
+    None
+}

@@ -1,0 +1,16 @@
+[package]
+name = "irongate-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "irongate"
+path = "src/main.rs"
+
+[dependencies]
+irongate-core = { path = "../irongate-core" }
+irongate-redact = { path = "../irongate-redact" }
+irongate-policy = { path = "../irongate-policy" }
+irongate-recorder = { path = "../irongate-recorder" }
+irongate-proxy = { path = "../irongate-proxy" }

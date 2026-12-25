@@ -1,0 +1,11 @@
+[package]
+name = "irongate-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+irongate-core = { path = "../irongate-core" }
+irongate-redact = { path = "../irongate-redact" }
+irongate-policy = { path = "../irongate-policy" }
+irongate-recorder = { path = "../irongate-recorder" }
