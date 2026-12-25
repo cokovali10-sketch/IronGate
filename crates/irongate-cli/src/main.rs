@@ -8,6 +8,7 @@ use irongate_recorder::{compute_stats, load_events, verify_chain, FlightRecorder
 use irongate_redact::SecretRedactor;
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         }
         "init" => cmd_init(&args[1..]),
         "redact" => cmd_redact(&args[1..]),
+        "scan" => cmd_scan(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "verify-log" => cmd_verify_log(&args[1..]),
         "replay" => cmd_replay(&args[1..]),
@@ -73,6 +75,7 @@ USAGE:\n\
     irongate init [path]                                  Write default irongate.toml\n\
     irongate check <tool> <json_args> [--policy <file>]   Evaluate a tool call against policy\n\
     irongate redact <text>                                Redact secrets from input text\n\
+    irongate scan <dir>                                   Scan directory for leaked secrets\n\
     irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
     irongate replay <flight.jsonl> [--action <a|b|r>] [--tool <name>]\n\
     irongate stats <flight.jsonl>                         Print session statistics\n\
@@ -117,6 +120,54 @@ fn cmd_redact(args: &[String]) -> ExitCode {
         eprintln!("Redacted {} secret(s).", res.findings.len());
     }
     ExitCode::SUCCESS
+}
+
+fn cmd_scan(args: &[String]) -> ExitCode {
+    let target = args.first().map(String::as_str).unwrap_or(".");
+    let root = Path::new(target);
+    if !root.exists() {
+        eprintln!("Path does not exist: {}", root.display());
+        return ExitCode::from(2);
+    }
+    let redactor = SecretRedactor::new();
+    let mut findings_total = 0usize;
+    let mut files_scanned = 0usize;
+    scan_dir(root, &redactor, &mut files_scanned, &mut findings_total);
+    println!("Scanned {} file(s), found {} potential secret(s).", files_scanned, findings_total);
+    if findings_total > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn scan_dir(dir: &Path, redactor: &SecretRedactor, files: &mut usize, total: &mut usize) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if matches!(name, ".git" | "target" | "node_modules" | "__pycache__" | ".venv" | "dist" | "build") {
+                continue;
+            }
+            scan_dir(&path, redactor, files, total);
+        } else if path.is_file() {
+            let Ok(meta) = path.metadata() else { continue };
+            if meta.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+            let Ok(file) = fs::File::open(&path) else { continue };
+            *files += 1;
+            for (idx, line_res) in BufReader::new(file).lines().enumerate() {
+                let Ok(line) = line_res else { break };
+                let res = redactor.redact(&line);
+                for f in res.findings {
+                    println!("{}:{} [{}] {}", path.display(), idx + 1, f.kind.as_str(), f.preview);
+                    *total += 1;
+                }
+            }
+        }
+    }
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
