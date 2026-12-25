@@ -3,7 +3,7 @@
 use irongate_core::{Decision, ToolCallRequest};
 use irongate_policy::{PolicyConfig, PolicyEngine};
 use irongate_proxy::{run_stdio_proxy, FirewallPipeline};
-use irongate_recorder::{verify_chain, FlightRecorder};
+use irongate_recorder::{compute_stats, load_events, verify_chain, FlightRecorder};
 use irongate_redact::SecretRedactor;
 use std::env;
 use std::fs;
@@ -54,6 +54,8 @@ fn main() -> ExitCode {
         "redact" => cmd_redact(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "verify-log" => cmd_verify_log(&args[1..]),
+        "replay" => cmd_replay(&args[1..]),
+        "stats" => cmd_stats(&args[1..]),
         "proxy" => cmd_proxy(&args[1..]),
         other => {
             eprintln!("Unknown command: '{}'. Run `irongate help` for usage.", other);
@@ -70,6 +72,8 @@ USAGE:\n\
     irongate check <tool> <json_args> [--policy <file>]   Evaluate a tool call against policy\n\
     irongate redact <text>                                Redact secrets from input text\n\
     irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
+    irongate replay <flight.jsonl> [--action <a|b|r>] [--tool <name>]\n\
+    irongate stats <flight.jsonl>                         Print session statistics\n\
     irongate proxy [--policy <file>] [--log <file>] -- <cmd> [args...]\n\
     irongate version                                      Print version\n",
         VERSION
@@ -174,6 +178,59 @@ fn cmd_verify_log(args: &[String]) -> ExitCode {
                 res.reason.unwrap_or_default()
             );
             ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_replay(args: &[String]) -> ExitCode {
+    let Some(log_path) = args.first() else {
+        eprintln!("Usage: irongate replay <flight.jsonl> [--action <allow|block|redact>] [--tool <name>]");
+        return ExitCode::from(2);
+    };
+    let action_filter = find_flag_value(&args[1..], "--action");
+    let tool_filter = find_flag_value(&args[1..], "--tool");
+    match load_events(Path::new(log_path), action_filter, tool_filter) {
+        Ok(events) => {
+            for e in &events {
+                println!(
+                    "#{:04} [{}] {} {} tool={} rule={} secrets={} {}",
+                    e.seq,
+                    e.action.to_uppercase(),
+                    e.direction,
+                    e.method,
+                    if e.tool_name.is_empty() { "-" } else { &e.tool_name },
+                    e.rule_id,
+                    e.secrets_redacted,
+                    e.reason
+                );
+            }
+            println!("Shown {} event(s).", events.len());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_stats(args: &[String]) -> ExitCode {
+    let Some(log_path) = args.first() else {
+        eprintln!("Usage: irongate stats <flight.jsonl>");
+        return ExitCode::from(2);
+    };
+    match load_events(Path::new(log_path), None, None) {
+        Ok(events) => {
+            let s = compute_stats(&events);
+            println!(
+                "total={} allow={} block={} audit_block={} redact_events={} secrets_redacted={}",
+                s.total_events, s.allowed, s.blocked, s.audit_blocked, s.redacted_events, s.total_secrets_redacted
+            );
+            ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("{}", e);

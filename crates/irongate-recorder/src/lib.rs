@@ -197,6 +197,92 @@ pub fn verify_chain(path: &Path) -> Result<ChainVerification, String> {
     })
 }
 
+/// Aggregated statistics for a flight-recorder session log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionStats {
+    pub total_events: usize,
+    pub allowed: usize,
+    pub blocked: usize,
+    pub audit_blocked: usize,
+    pub redacted_events: usize,
+    pub total_secrets_redacted: usize,
+}
+
+/// Load recorded events from a JSONL flight log with optional action/tool filters.
+pub fn load_events(
+    path: &Path,
+    action_filter: Option<&str>,
+    tool_filter: Option<&str>,
+) -> Result<Vec<AuditEvent>, String> {
+    let file = fs::File::open(path)
+        .map_err(|e| format!("failed to open log {}: {}", path.display(), e))?;
+    let mut events = Vec::new();
+    for (idx, line_res) in BufReader::new(file).lines().enumerate() {
+        let line = line_res.map_err(|e| format!("read error at line {}: {}", idx + 1, e))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let seq = extract_u128_field(&line, "seq").unwrap_or((idx + 1) as u128) as u64;
+        let timestamp_ms = extract_u128_field(&line, "timestamp_ms").unwrap_or(0);
+        let direction = extract_json_string(&line, "direction").unwrap_or_default();
+        let method = extract_json_string(&line, "method").unwrap_or_default();
+        let tool_name = extract_json_string(&line, "tool_name").unwrap_or_default();
+        let action = extract_json_string(&line, "action").unwrap_or_default();
+        let rule_id = extract_json_string(&line, "rule_id").unwrap_or_default();
+        let reason = extract_json_string(&line, "reason").unwrap_or_default();
+        let secrets_redacted = extract_u128_field(&line, "secrets_redacted").unwrap_or(0) as usize;
+        let payload_preview = extract_json_string(&line, "payload_preview").unwrap_or_default();
+        let prev_hash = extract_json_string(&line, "prev_hash").unwrap_or_default();
+        let hash = extract_json_string(&line, "hash").unwrap_or_default();
+
+        if let Some(af) = action_filter {
+            if !action.eq_ignore_ascii_case(af) {
+                continue;
+            }
+        }
+        if let Some(tf) = tool_filter {
+            if !tool_name.to_ascii_lowercase().contains(&tf.to_ascii_lowercase()) {
+                continue;
+            }
+        }
+
+        events.push(AuditEvent {
+            seq,
+            timestamp_ms,
+            direction,
+            method,
+            tool_name,
+            action,
+            rule_id,
+            reason,
+            secrets_redacted,
+            payload_preview,
+            prev_hash,
+            hash,
+        });
+    }
+    Ok(events)
+}
+
+/// Compute aggregate counts across a slice of recorded events.
+pub fn compute_stats(events: &[AuditEvent]) -> SessionStats {
+    let mut stats = SessionStats {
+        total_events: events.len(),
+        ..SessionStats::default()
+    };
+    for e in events {
+        match e.action.as_str() {
+            "allow" => stats.allowed += 1,
+            "block" => stats.blocked += 1,
+            "audit_block" => stats.audit_blocked += 1,
+            "redact" => stats.redacted_events += 1,
+            _ => {}
+        }
+        stats.total_secrets_redacted += e.secrets_redacted;
+    }
+    stats
+}
+
 fn extract_u128_field(json: &str, key: &str) -> Option<u128> {
     let needle = format!("\"{}\":", key);
     let pos = json.find(&needle)?;
@@ -314,6 +400,34 @@ mod tests {
         let bad = verify_chain(&log_path).expect("verify tampered");
         assert!(!bad.valid);
         assert_eq!(bad.broken_at_seq, Some(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_filters_and_computes_stats() {
+        let dir = std::env::temp_dir().join(format!("irongate_stats_{}", now_unix_ms()));
+        let log_path = dir.join("flight.jsonl");
+
+        let mut rec = FlightRecorder::open(&log_path).expect("open recorder");
+        rec.record("client->server", "tools/call", "read_file", "allow", "OK", "", 0, "{}")
+            .unwrap();
+        rec.record("client->server", "tools/call", "bash", "block", "IG-CMD-001", "rm -rf /", 1, "{}")
+            .unwrap();
+        rec.record("server->client", "response", "", "redact", "IG-SECRET-OUT", "secret", 2, "{}")
+            .unwrap();
+
+        let all = load_events(&log_path, None, None).unwrap();
+        let stats = compute_stats(&all);
+        assert_eq!(stats.total_events, 3);
+        assert_eq!(stats.allowed, 1);
+        assert_eq!(stats.blocked, 1);
+        assert_eq!(stats.redacted_events, 1);
+        assert_eq!(stats.total_secrets_redacted, 3);
+
+        let blocked_only = load_events(&log_path, Some("block"), Some("bash")).unwrap();
+        assert_eq!(blocked_only.len(), 1);
+        assert_eq!(blocked_only[0].rule_id, "IG-CMD-001");
 
         let _ = fs::remove_dir_all(&dir);
     }
