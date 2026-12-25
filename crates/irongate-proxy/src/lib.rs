@@ -2,6 +2,7 @@
 
 use irongate_core::{
     extract_json_id, extract_json_string, jsonrpc_error, parse_tool_call, Decision, FirewallMode,
+    ToolCallRequest,
 };
 use irongate_policy::PolicyEngine;
 use irongate_recorder::FlightRecorder;
@@ -10,6 +11,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+/// Callback invoked when a tool call matches `require_approval_tools`.
+pub type ApprovalCallback = Arc<dyn Fn(&ToolCallRequest) -> bool + Send + Sync>;
 
 /// Outcome of inspecting a single client -> server MCP JSON-RPC frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +29,7 @@ pub struct FirewallPipeline {
     pub policy: PolicyEngine,
     pub redactor: SecretRedactor,
     pub recorder: Option<Arc<Mutex<FlightRecorder>>>,
+    pub approval_handler: Option<ApprovalCallback>,
 }
 
 impl FirewallPipeline {
@@ -33,7 +38,13 @@ impl FirewallPipeline {
             policy,
             redactor: SecretRedactor::new(),
             recorder,
+            approval_handler: None,
         }
+    }
+
+    pub fn with_approval_handler(mut self, handler: ApprovalCallback) -> Self {
+        self.approval_handler = Some(handler);
+        self
     }
 
     /// Inspect an outbound MCP client -> server JSON-RPC line.
@@ -76,6 +87,36 @@ impl FirewallPipeline {
                     message: sanitized,
                     secrets_redacted: secrets_count,
                 };
+            }
+
+            if self.policy.requires_approval(&call.tool_name) {
+                let approved = self
+                    .approval_handler
+                    .as_ref()
+                    .map(|cb| cb(&call))
+                    .unwrap_or(false);
+                if !approved {
+                    let rule_id = "IG-APPROVAL-DENIED".to_string();
+                    let reason = format!("Tool '{}' requires human approval", call.tool_name);
+                    self.log_event(
+                        "client->server",
+                        &method,
+                        &call.tool_name,
+                        "block",
+                        &rule_id,
+                        &reason,
+                        secrets_count,
+                        &sanitized,
+                    );
+                    if self.policy.config.mode == FirewallMode::Enforce {
+                        let msg = format!("Blocked by IronGate [{}]: {}", rule_id, reason);
+                        return ProxyAction::Reject {
+                            error_response: jsonrpc_error(&call.id, -32002, &msg),
+                            rule_id,
+                            reason,
+                        };
+                    }
+                }
             }
 
             let action_str = if secrets_count > 0 { "redact" } else { "allow" };

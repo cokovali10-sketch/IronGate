@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "irongate-protected-fulcrum": {
+      "command": "irongate",
+      "args": ["proxy", "--policy", "irongate.toml", "--log", "flight.jsonl", "--", "fulcrum", "mcp"]
+    }
+  }
+}

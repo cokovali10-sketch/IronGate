@@ -11,6 +11,7 @@ pub struct PolicyConfig {
     pub max_payload_bytes: usize,
     pub allow_tools: Vec<String>,
     pub deny_tools: Vec<String>,
+    pub require_approval_tools: Vec<String>,
     pub deny_commands: Vec<String>,
     pub deny_hosts: Vec<String>,
     pub deny_path_patterns: Vec<String>,
@@ -25,6 +26,7 @@ impl Default for PolicyConfig {
             max_payload_bytes: 1_048_576,
             allow_tools: Vec::new(),
             deny_tools: vec!["drop_database".to_string(), "exec_raw_root".to_string()],
+            require_approval_tools: Vec::new(),
             deny_commands: vec![
                 "rm -rf /".to_string(),
                 "drop table".to_string(),
@@ -111,8 +113,8 @@ impl PolicyConfig {
                             cfg.max_payload_bytes = n;
                         }
                     }
-                    "allow_tools" | "deny_tools" | "deny_commands" | "deny_hosts"
-                    | "deny_path_patterns" | "allowed_roots" => {
+                    "allow_tools" | "deny_tools" | "require_approval_tools" | "deny_commands"
+                    | "deny_hosts" | "deny_path_patterns" | "allowed_roots" => {
                         if val.starts_with('[') && val.ends_with(']') {
                             let inner = &val[1..val.len() - 1];
                             let items: Vec<String> = inner
@@ -125,6 +127,7 @@ impl PolicyConfig {
                             in_array = Some(match key {
                                 "allow_tools" => "allow_tools",
                                 "deny_tools" => "deny_tools",
+                                "require_approval_tools" => "require_approval_tools",
                                 "deny_commands" => "deny_commands",
                                 "deny_hosts" => "deny_hosts",
                                 "deny_path_patterns" => "deny_path_patterns",
@@ -145,6 +148,7 @@ fn assign_array(cfg: &mut PolicyConfig, key: &str, items: Vec<String>) {
     match key {
         "allow_tools" => cfg.allow_tools = items,
         "deny_tools" => cfg.deny_tools = items,
+        "require_approval_tools" => cfg.require_approval_tools = items,
         "deny_commands" => cfg.deny_commands = items,
         "deny_hosts" => cfg.deny_hosts = items,
         "deny_path_patterns" => cfg.deny_path_patterns = items,
@@ -162,6 +166,14 @@ pub struct PolicyEngine {
 impl PolicyEngine {
     pub fn new(config: PolicyConfig) -> Self {
         Self { config }
+    }
+
+    /// Returns `true` if `tool_name` requires explicit human approval before forwarding.
+    pub fn requires_approval(&self, tool_name: &str) -> bool {
+        self.config
+            .require_approval_tools
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tool_name))
     }
 
     pub fn evaluate(&self, call: &ToolCallRequest) -> Decision {

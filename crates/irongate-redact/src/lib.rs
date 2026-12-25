@@ -188,7 +188,7 @@ fn redact_base64_secrets(input: &str, findings: &mut Vec<Finding>) -> String {
                 pad += 1;
             }
             let cand = &input[start..idx];
-            if cand.len() >= 24 && cand.len() % 4 == 0 {
+            if cand.len() >= 24 && cand.len().is_multiple_of(4) {
                 if let Some(decoded) = decode_base64_ascii(cand) {
                     if secret_prefixes.iter().any(|p| decoded.starts_with(p)) {
                         out.push_str("[REDACTED:ENCODED_SECRET]");
@@ -224,11 +224,11 @@ fn decode_base64_ascii(s: &str) -> Option<String> {
         }
     }
     let b = s.as_bytes();
-    if b.is_empty() || b.len() % 4 != 0 {
+    if b.is_empty() || !b.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(b.len() * 3 / 4);
-    for chunk in b.chunks_exact(4) {
+    for chunk in b.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let bb = val(chunk[1])?;
         out.push((a << 2) | (bb >> 4));

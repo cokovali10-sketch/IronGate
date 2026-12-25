@@ -1,0 +1,3 @@
+[mcp_servers.irongate_protected_fulcrum]
+command = "irongate"
+args = ["proxy", "--policy", "irongate.toml", "--log", "flight.jsonl", "--", "fulcrum", "mcp"]

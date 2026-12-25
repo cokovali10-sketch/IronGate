@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "irongate-protected-fulcrum": {
+      "type": "local",
+      "command": ["irongate", "proxy", "--policy", "irongate.toml", "--log", "flight.jsonl", "--", "fulcrum", "mcp"],
+      "enabled": true
+    }
+  }
+}
