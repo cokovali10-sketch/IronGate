@@ -14,3 +14,4 @@ irongate-redact = { path = "../irongate-redact" }
 irongate-policy = { path = "../irongate-policy" }
 irongate-recorder = { path = "../irongate-recorder" }
 irongate-proxy = { path = "../irongate-proxy" }
+irongate-inspector = { path = "../irongate-inspector" }

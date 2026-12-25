@@ -1,6 +1,7 @@
 //! IronGate CLI — single-binary MCP Firewall & Flight Recorder.
 
 use irongate_core::{Decision, ToolCallRequest};
+use irongate_inspector::serve_inspector;
 use irongate_policy::{PolicyConfig, PolicyEngine};
 use irongate_proxy::{run_stdio_proxy, FirewallPipeline};
 use irongate_recorder::{compute_stats, load_events, verify_chain, FlightRecorder};
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         "verify-log" => cmd_verify_log(&args[1..]),
         "replay" => cmd_replay(&args[1..]),
         "stats" => cmd_stats(&args[1..]),
+        "inspect" => cmd_inspect(&args[1..]),
         "proxy" => cmd_proxy(&args[1..]),
         other => {
             eprintln!("Unknown command: '{}'. Run `irongate help` for usage.", other);
@@ -74,6 +76,7 @@ USAGE:\n\
     irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
     irongate replay <flight.jsonl> [--action <a|b|r>] [--tool <name>]\n\
     irongate stats <flight.jsonl>                         Print session statistics\n\
+    irongate inspect <flight.jsonl> [--port 8787]         Launch local web flight inspector\n\
     irongate proxy [--policy <file>] [--log <file>] -- <cmd> [args...]\n\
     irongate version                                      Print version\n",
         VERSION
@@ -232,6 +235,23 @@ fn cmd_stats(args: &[String]) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_inspect(args: &[String]) -> ExitCode {
+    let Some(log_path) = args.first() else {
+        eprintln!("Usage: irongate inspect <flight.jsonl> [--port 8787]");
+        return ExitCode::from(2);
+    };
+    let port: u16 = find_flag_value(&args[1..], "--port")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8787);
+    match serve_inspector(Path::new(log_path).to_path_buf(), port) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{}", e);
             ExitCode::from(1)

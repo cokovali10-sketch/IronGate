@@ -7,6 +7,7 @@ name = "irongate-cli"
 version = "0.1.0"
 dependencies = [
  "irongate-core",
+ "irongate-inspector",
  "irongate-policy",
  "irongate-proxy",
  "irongate-recorder",
@@ -16,6 +17,14 @@ dependencies = [
 [[package]]
 name = "irongate-core"
 version = "0.1.0"
+
+[[package]]
+name = "irongate-inspector"
+version = "0.1.0"
+dependencies = [
+ "irongate-core",
+ "irongate-recorder",
+]
 
 [[package]]
 name = "irongate-policy"

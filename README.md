@@ -28,6 +28,7 @@ Downstream MCP Server
 | `irongate-policy` | Declarative TOML policy engine (tool lists, commands, SSRF hosts, traversal) |
 | `irongate-recorder` | Pure-Rust FIPS 180-4 SHA-256 hash-chained audit recorder & tamper verifier |
 | `irongate-proxy` | Transparent stdio MCP proxy pipeline (`enforce` & `audit` modes) |
+| `irongate-inspector` | Zero-dependency local loopback HTTP API & dark-mode flight-log dashboard |
 | `irongate-cli` | Single `irongate` binary |
 
 ## Quick Start
@@ -50,15 +51,23 @@ irongate proxy --policy irongate.toml --log flight.jsonl -- fulcrum mcp
 
 # Verify audit log integrity
 irongate verify-log flight.jsonl
+
+# Replay & filter recorded events
+irongate replay flight.jsonl --action block
+irongate stats flight.jsonl
+
+# Launch local dark-mode web inspector (http://127.0.0.1:8787)
+irongate inspect flight.jsonl --port 8787
 ```
 
 ## Roadmap
 
-- [x] Zero-dependency Rust workspace core (6 crates)
-- [x] Secret redaction, policy engine, SHA-256 flight recorder, stdio MCP proxy
-- [ ] Session replay & diff viewer CLI
+- [x] Zero-dependency Rust workspace core (7 crates)
+- [x] Secret redaction (incl. Bearer & base64-encoded secrets)
+- [x] Policy engine (`allowed_roots`, commands, SSRF, traversal, prompt-injection)
+- [x] SHA-256 flight recorder, replay, stats, and tamper verifier
+- [x] Zero-dependency local web inspector (`irongate inspect`)
 - [ ] HTTP/SSE MCP transport proxy
-- [ ] Live web/desktop inspector UI (React + TypeScript / Tauri)
 - [ ] Interactive human-in-the-loop approval gates
 - [ ] WASM policy plugins
 - [ ] VS Code / Cursor extension

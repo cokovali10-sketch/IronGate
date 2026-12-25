@@ -6,6 +6,7 @@ members = [
     "crates/irongate-policy",
     "crates/irongate-recorder",
     "crates/irongate-proxy",
+    "crates/irongate-inspector",
     "crates/irongate-cli",
 ]
 
