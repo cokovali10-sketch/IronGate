@@ -44,8 +44,11 @@ irongate scan . --format sarif > results.sarif
 # Install git pre-commit secret scanner hook
 irongate hook install
 
-# Wrap any MCP server transparently (optional --interactive TTY approvals)
+# Wrap any stdio MCP server transparently (optional --interactive TTY approvals)
 irongate proxy --policy irongate.toml --log flight.jsonl --interactive -- fulcrum mcp
+
+# Wrap any HTTP JSON-RPC MCP server
+irongate proxy-http --upstream http://127.0.0.1:8080/mcp --listen 127.0.0.1:9090 --policy irongate.toml --log flight.jsonl
 
 # Inspect, verify, and export audit logs
 irongate verify-log flight.jsonl
