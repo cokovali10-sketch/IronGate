@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         "verify-log" => cmd_verify_log(&args[1..]),
         "replay" => cmd_replay(&args[1..]),
         "stats" => cmd_stats(&args[1..]),
+        "diff" => cmd_diff(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "demo" => cmd_demo(&args[1..]),
         "hook" => cmd_hook(&args[1..]),
@@ -122,6 +123,7 @@ USAGE:\n\
     irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
     irongate replay <flight.jsonl> [--action <a>] [--tool <t>]\n\
     irongate stats <flight.jsonl>                         Print session statistics\n\
+    irongate diff <old.jsonl> <new.jsonl>                 Compare two flight-recorder sessions\n\
     irongate export <flight.jsonl> [--format json|csv|md] Export audit log report\n\
     irongate demo [flight.jsonl]                          Generate sample flight log for testing\n\
     irongate hook install                                 Install git pre-commit secret scanner hook\n\
@@ -387,6 +389,47 @@ fn cmd_stats(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn cmd_diff(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("Usage: irongate diff <old.jsonl> <new.jsonl>");
+        return ExitCode::from(2);
+    }
+    let old_events = match load_events(Path::new(&args[0]), None, None) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let new_events = match load_events(Path::new(&args[1]), None, None) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let a = compute_stats(&old_events);
+    let b = compute_stats(&new_events);
+    let delta = |x: usize, y: usize| -> String {
+        let d = y as isize - x as isize;
+        if d >= 0 { format!("+{}", d) } else { format!("{}", d) }
+    };
+    println!(
+        "IronGate Session Diff:\n\
+         - total_events     : {} -> {} ({})\n\
+         - allowed          : {} -> {} ({})\n\
+         - blocked          : {} -> {} ({})\n\
+         - redacted_events  : {} -> {} ({})\n\
+         - secrets_redacted : {} -> {} ({})",
+        a.total_events, b.total_events, delta(a.total_events, b.total_events),
+        a.allowed, b.allowed, delta(a.allowed, b.allowed),
+        a.blocked, b.blocked, delta(a.blocked, b.blocked),
+        a.redacted_events, b.redacted_events, delta(a.redacted_events, b.redacted_events),
+        a.total_secrets_redacted, b.total_secrets_redacted, delta(a.total_secrets_redacted, b.total_secrets_redacted),
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_export(args: &[String]) -> ExitCode {
