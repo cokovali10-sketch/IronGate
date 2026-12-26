@@ -46,6 +46,10 @@ irongate check bash '{"cmd":"rm -rf /"}'
 # Redact secrets
 irongate redact "token=ghp_1234567890abcdefghijklmnop"
 
+# Scan a repository for leaked secrets (text or GitHub SARIF 2.1.0)
+irongate scan .
+irongate scan . --format sarif > results.sarif
+
 # Wrap any MCP server transparently
 irongate proxy --policy irongate.toml --log flight.jsonl -- fulcrum mcp
 
@@ -67,7 +71,8 @@ irongate inspect flight.jsonl --port 8787
 - [x] Policy engine (`allowed_roots`, commands, SSRF, traversal, prompt-injection)
 - [x] SHA-256 flight recorder, replay, stats, and tamper verifier
 - [x] Zero-dependency local web inspector (`irongate inspect`)
+- [x] Repository secret scanner with SARIF 2.1.0 output (`irongate scan`)
+- [x] Approval gates (`require_approval_tools`) & GitHub Actions CI
 - [ ] HTTP/SSE MCP transport proxy
-- [ ] Interactive human-in-the-loop approval gates
 - [ ] WASM policy plugins
 - [ ] VS Code / Cursor extension

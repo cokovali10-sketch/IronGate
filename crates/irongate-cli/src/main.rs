@@ -1,6 +1,6 @@
 //! IronGate CLI — single-binary MCP Firewall & Flight Recorder.
 
-use irongate_core::{Decision, ToolCallRequest};
+use irongate_core::{json_escape, Decision, ToolCallRequest};
 use irongate_inspector::serve_inspector;
 use irongate_policy::{PolicyConfig, PolicyEngine};
 use irongate_proxy::{run_stdio_proxy, FirewallPipeline};
@@ -75,7 +75,7 @@ USAGE:\n\
     irongate init [path]                                  Write default irongate.toml\n\
     irongate check <tool> <json_args> [--policy <file>]   Evaluate a tool call against policy\n\
     irongate redact <text>                                Redact secrets from input text\n\
-    irongate scan <dir>                                   Scan directory for leaked secrets\n\
+    irongate scan <dir> [--format text|sarif]             Scan directory for leaked secrets\n\
     irongate verify-log <flight.jsonl>                    Verify SHA-256 audit chain integrity\n\
     irongate replay <flight.jsonl> [--action <a|b|r>] [--tool <name>]\n\
     irongate stats <flight.jsonl>                         Print session statistics\n\
@@ -122,26 +122,64 @@ fn cmd_redact(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+struct ScanHit {
+    file: String,
+    line: usize,
+    kind: &'static str,
+    preview: String,
+}
+
 fn cmd_scan(args: &[String]) -> ExitCode {
-    let target = args.first().map(String::as_str).unwrap_or(".");
+    let target = args
+        .first()
+        .filter(|s| !s.starts_with("--"))
+        .map(String::as_str)
+        .unwrap_or(".");
+    let format = find_flag_value(args, "--format").unwrap_or("text");
     let root = Path::new(target);
     if !root.exists() {
         eprintln!("Path does not exist: {}", root.display());
         return ExitCode::from(2);
     }
     let redactor = SecretRedactor::new();
-    let mut findings_total = 0usize;
+    let mut hits = Vec::new();
     let mut files_scanned = 0usize;
-    scan_dir(root, &redactor, &mut files_scanned, &mut findings_total);
-    println!("Scanned {} file(s), found {} potential secret(s).", files_scanned, findings_total);
-    if findings_total > 0 {
+    scan_dir(root, &redactor, &mut files_scanned, &mut hits);
+
+    if format.eq_ignore_ascii_case("sarif") {
+        let results: Vec<String> = hits
+            .iter()
+            .map(|h| {
+                format!(
+                    "{{\"ruleId\":\"irongate/{}\",\"level\":\"error\",\"message\":{{\"text\":\"Potential {} detected: {}\"}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":\"{}\"}},\"region\":{{\"startLine\":{}}}}}}}]}}",
+                    json_escape(h.kind),
+                    json_escape(h.kind),
+                    json_escape(&h.preview),
+                    json_escape(&h.file.replace('\\', "/")),
+                    h.line
+                )
+            })
+            .collect();
+        println!(
+            "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"IronGate\",\"version\":\"{}\"}}}},\"results\":[{}]}}]}}",
+            VERSION,
+            results.join(",")
+        );
+    } else {
+        for h in &hits {
+            println!("{}:{} [{}] {}", h.file, h.line, h.kind, h.preview);
+        }
+        eprintln!("Scanned {} file(s), found {} potential secret(s).", files_scanned, hits.len());
+    }
+
+    if !hits.is_empty() {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
     }
 }
 
-fn scan_dir(dir: &Path, redactor: &SecretRedactor, files: &mut usize, total: &mut usize) {
+fn scan_dir(dir: &Path, redactor: &SecretRedactor, files: &mut usize, hits: &mut Vec<ScanHit>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -150,7 +188,7 @@ fn scan_dir(dir: &Path, redactor: &SecretRedactor, files: &mut usize, total: &mu
             if matches!(name, ".git" | "target" | "node_modules" | "__pycache__" | ".venv" | "dist" | "build") {
                 continue;
             }
-            scan_dir(&path, redactor, files, total);
+            scan_dir(&path, redactor, files, hits);
         } else if path.is_file() {
             let Ok(meta) = path.metadata() else { continue };
             if meta.len() > 2 * 1024 * 1024 {
@@ -162,8 +200,12 @@ fn scan_dir(dir: &Path, redactor: &SecretRedactor, files: &mut usize, total: &mu
                 let Ok(line) = line_res else { break };
                 let res = redactor.redact(&line);
                 for f in res.findings {
-                    println!("{}:{} [{}] {}", path.display(), idx + 1, f.kind.as_str(), f.preview);
-                    *total += 1;
+                    hits.push(ScanHit {
+                        file: path.display().to_string(),
+                        line: idx + 1,
+                        kind: f.kind.as_str(),
+                        preview: f.preview,
+                    });
                 }
             }
         }
