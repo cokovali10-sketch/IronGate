@@ -1,7 +1,10 @@
 //! Zero-dependency local HTTP inspector and dark-mode dashboard for IronGate flight logs.
 
 use irongate_core::{json_escape, AuditEvent};
-use irongate_recorder::{compute_stats, load_events, verify_chain, ChainVerification, SessionStats};
+use irongate_recorder::{
+    compute_stats, export_csv, export_json, load_events, verify_chain, ChainVerification,
+    SessionStats,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -57,6 +60,9 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   <select id="action"><option value="">All actions</option><option value="allow">allow</option><option value="block">block</option><option value="audit_block">audit_block</option><option value="redact">redact</option></select>
   <input id="tool" placeholder="Filter by tool name...">
   <button id="refresh">Refresh</button>
+  <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)"><input type="checkbox" id="auto"> Auto-refresh (3s)</label>
+  <a href="/api/export?format=csv" download="irongate_events.csv" style="text-decoration:none"><button type="button">Export CSV</button></a>
+  <a href="/api/export?format=json" download="irongate_events.json" style="text-decoration:none"><button type="button">Export JSON</button></a>
 </div>
 <table>
   <thead><tr><th>Seq</th><th>Action</th><th>Direction</th><th>Tool</th><th>Rule</th><th>Secrets</th><th>Reason / Preview</th></tr></thead>
@@ -94,6 +100,11 @@ async function load(){
 document.getElementById('refresh').onclick = load;
 document.getElementById('action').onchange = load;
 document.getElementById('tool').oninput = load;
+let timer = null;
+document.getElementById('auto').onchange = (ev) => {
+  if (ev.target.checked) timer = setInterval(load, 3000);
+  else if (timer) { clearInterval(timer); timer = null; }
+};
 load();
 </script>
 </body>
@@ -136,6 +147,15 @@ pub fn dispatch_request(target: &str, log_path: &Path) -> (&'static str, &'stati
             let tool = query_param(query, "tool");
             let events = load_events(log_path, action.as_deref(), tool.as_deref()).unwrap_or_default();
             ("200 OK", "application/json", events_to_json(&events))
+        }
+        "/api/export" => {
+            let format = query_param(query, "format").unwrap_or_else(|| "json".to_string());
+            let events = load_events(log_path, None, None).unwrap_or_default();
+            if format.eq_ignore_ascii_case("csv") {
+                ("200 OK", "text/csv; charset=utf-8", export_csv(&events))
+            } else {
+                ("200 OK", "application/json", export_json(&events))
+            }
         }
         _ => (
             "404 Not Found",
@@ -286,6 +306,11 @@ mod tests {
         assert_eq!(st_ev, "200 OK");
         assert!(body_ev.contains("IG-CMD-001"));
         assert!(!body_ev.contains("read_file"));
+
+        let (st_csv, ct_csv, body_csv) = dispatch_request("/api/export?format=csv", &log_path);
+        assert_eq!(st_csv, "200 OK");
+        assert!(ct_csv.contains("text/csv"));
+        assert!(body_csv.contains("seq,timestamp_ms,direction"));
 
         let (st_404, _, _) = dispatch_request("/missing", &log_path);
         assert_eq!(st_404, "404 Not Found");
