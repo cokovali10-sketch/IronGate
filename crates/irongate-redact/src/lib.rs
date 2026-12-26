@@ -154,7 +154,7 @@ fn redact_url_passwords(input: &str, findings: &mut Vec<Finding>) -> String {
         idx = scheme_end;
         let rest = &input[idx..];
         let boundary = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')'))
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ',' | ';' | ')'))
             .unwrap_or(rest.len());
         let auth_part = &rest[..boundary];
         if let Some(at_pos) = auth_part.rfind('@') {
@@ -483,5 +483,14 @@ mod tests {
         assert_eq!(res.findings.len(), 2);
         assert!(res.sanitized.contains("postgres://admin:[REDACTED:CONNECTION_PASSWORD]@db.internal:5432/prod"));
         assert!(res.sanitized.contains("[REDACTED:HIGH_ENTROPY_SECRET]"));
+    }
+
+    #[test]
+    fn does_not_false_positive_on_google_fonts_url() {
+        let r = SecretRedactor::new();
+        let font_url = "https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap";
+        let res = r.redact(font_url);
+        assert!(res.findings.is_empty(), "expected no findings, got {:?}", res.findings);
+        assert_eq!(res.sanitized, font_url);
     }
 }
