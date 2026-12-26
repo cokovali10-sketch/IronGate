@@ -283,6 +283,84 @@ pub fn compute_stats(events: &[AuditEvent]) -> SessionStats {
     stats
 }
 
+/// Export recorded events as a RFC 4180 CSV string.
+pub fn export_csv(events: &[AuditEvent]) -> String {
+    let mut out = String::from("seq,timestamp_ms,direction,method,tool_name,action,rule_id,secrets_redacted,reason\n");
+    for e in events {
+        let reason = e.reason.replace('"', "\"\"");
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},\"{}\"\n",
+            e.seq, e.timestamp_ms, e.direction, e.method, e.tool_name, e.action, e.rule_id, e.secrets_redacted, reason
+        ));
+    }
+    out
+}
+
+/// Export recorded events as a JSON array string.
+pub fn export_json(events: &[AuditEvent]) -> String {
+    let items: Vec<String> = events
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"seq\":{},\"timestamp_ms\":{},\"direction\":\"{}\",\"method\":\"{}\",\"tool_name\":\"{}\",\"action\":\"{}\",\"rule_id\":\"{}\",\"reason\":\"{}\",\"secrets_redacted\":{},\"prev_hash\":\"{}\",\"hash\":\"{}\"}}",
+                e.seq,
+                e.timestamp_ms,
+                json_escape(&e.direction),
+                json_escape(&e.method),
+                json_escape(&e.tool_name),
+                json_escape(&e.action),
+                json_escape(&e.rule_id),
+                json_escape(&e.reason),
+                e.secrets_redacted,
+                e.prev_hash,
+                e.hash,
+            )
+        })
+        .collect();
+    format!("[\n  {}\n]\n", items.join(",\n  "))
+}
+
+/// Render a Markdown security audit summary suitable for PRs or reports.
+pub fn render_markdown_report(stats: &SessionStats, chain: &ChainVerification, events: &[AuditEvent]) -> String {
+    let status = if chain.valid {
+        format!("VALID ({} events verified)", chain.total_events)
+    } else {
+        format!("TAMPERED at seq {:?}", chain.broken_at_seq)
+    };
+    let mut out = format!(
+        "# IronGate Security Audit Report\n\n\
+        - **Chain Integrity:** {}\n\
+        - **Total Events:** {}\n\
+        - **Allowed:** {}\n\
+        - **Blocked:** {}\n\
+        - **Audit-Blocked:** {}\n\
+        - **Redacted Events:** {}\n\
+        - **Secrets Redacted:** {}\n\n\
+        ## Events\n\n\
+        | Seq | Action | Tool | Rule | Secrets | Reason |\n\
+        |---|---|---|---|---|---|\n",
+        status,
+        stats.total_events,
+        stats.allowed,
+        stats.blocked,
+        stats.audit_blocked,
+        stats.redacted_events,
+        stats.total_secrets_redacted,
+    );
+    for e in events {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            e.seq,
+            e.action,
+            if e.tool_name.is_empty() { "-" } else { &e.tool_name },
+            e.rule_id,
+            e.secrets_redacted,
+            e.reason.replace('|', "\\|"),
+        ));
+    }
+    out
+}
+
 fn extract_u128_field(json: &str, key: &str) -> Option<u128> {
     let needle = format!("\"{}\":", key);
     let pos = json.find(&needle)?;

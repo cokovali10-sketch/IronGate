@@ -18,6 +18,8 @@ pub enum SecretKind {
     JwtToken,
     BearerToken,
     EncodedSecret,
+    ConnectionPassword,
+    HighEntropyAssignment,
 }
 
 impl SecretKind {
@@ -34,6 +36,8 @@ impl SecretKind {
             SecretKind::JwtToken => "JWT_TOKEN",
             SecretKind::BearerToken => "BEARER_TOKEN",
             SecretKind::EncodedSecret => "ENCODED_SECRET",
+            SecretKind::ConnectionPassword => "CONNECTION_PASSWORD",
+            SecretKind::HighEntropyAssignment => "HIGH_ENTROPY_SECRET",
         }
     }
 }
@@ -128,11 +132,126 @@ impl SecretRedactor {
         // 5. Base64-encoded known secret prefixes (exfiltration evasion check).
         current = redact_base64_secrets(&current, &mut findings);
 
+        // 6. URL / database connection string passwords (scheme://user:pass@host).
+        current = redact_url_passwords(&current, &mut findings);
+
+        // 7. High-entropy secret/token/password assignments.
+        current = redact_high_entropy_assignments(&current, &mut findings);
+
         RedactionResult {
             sanitized: current,
             findings,
         }
     }
+}
+
+fn redact_url_passwords(input: &str, findings: &mut Vec<Finding>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0;
+    while let Some(rel) = input[idx..].find("://") {
+        let scheme_end = idx + rel + 3;
+        out.push_str(&input[idx..scheme_end]);
+        idx = scheme_end;
+        let rest = &input[idx..];
+        let boundary = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')'))
+            .unwrap_or(rest.len());
+        let auth_part = &rest[..boundary];
+        if let Some(at_pos) = auth_part.rfind('@') {
+            let userinfo = &auth_part[..at_pos];
+            if let Some(colon_pos) = userinfo.find(':') {
+                let pass = &userinfo[colon_pos + 1..];
+                if !pass.is_empty() && !pass.starts_with("[REDACTED:") {
+                    out.push_str(&userinfo[..colon_pos + 1]);
+                    out.push_str("[REDACTED:CONNECTION_PASSWORD]");
+                    out.push_str(&auth_part[at_pos..]);
+                    findings.push(Finding {
+                        kind: SecretKind::ConnectionPassword,
+                        start: idx + colon_pos + 1,
+                        end: idx + at_pos,
+                        preview: "://user:***@".to_string(),
+                    });
+                    idx += boundary;
+                    continue;
+                }
+            }
+        }
+        out.push_str(auth_part);
+        idx += boundary;
+    }
+    out.push_str(&input[idx..]);
+    out
+}
+
+fn redact_high_entropy_assignments(input: &str, findings: &mut Vec<Finding>) -> String {
+    const KEYS: &[&str] = &["api_key", "apikey", "secret", "password", "passwd", "access_token", "auth_token"];
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0;
+    while idx < input.len() {
+        let mut next_match: Option<(usize, usize)> = None;
+        for key in KEYS {
+            if let Some(rel) = lower[idx..].find(key) {
+                let pos = idx + rel;
+                let end = pos + key.len();
+                if next_match.is_none_or(|(best, _)| pos < best) {
+                    next_match = Some((pos, end));
+                }
+            }
+        }
+        let Some((_pos, key_end)) = next_match else {
+            out.push_str(&input[idx..]);
+            break;
+        };
+        out.push_str(&input[idx..key_end]);
+        let after_key = &input[key_end..];
+        let trimmed = after_key.trim_start_matches([' ', '\t', '"', '\'']);
+        let sep_len = after_key.len() - trimmed.len();
+        if let Some(after_sep) = trimmed.strip_prefix('=').or_else(|| trimmed.strip_prefix(':')) {
+            let val_ws = after_sep.trim_start_matches([' ', '\t', '"', '\'']);
+            let ws_len = after_sep.len() - val_ws.len();
+            let val_len = val_ws
+                .chars()
+                .take_while(|&c| is_token_char(c) || c == '+' || c == '/' || c == '=')
+                .map(char::len_utf8)
+                .sum::<usize>();
+            let val = &val_ws[..val_len];
+            if val.len() >= 20 && !val.starts_with("[REDACTED:") && shannon_entropy(val) >= 3.8 {
+                out.push_str(&after_key[..sep_len + 1 + ws_len]);
+                out.push_str("[REDACTED:HIGH_ENTROPY_SECRET]");
+                findings.push(Finding {
+                    kind: SecretKind::HighEntropyAssignment,
+                    start: key_end + sep_len + 1 + ws_len,
+                    end: key_end + sep_len + 1 + ws_len + val_len,
+                    preview: format!("{}***", &val[..val.len().min(3)]),
+                });
+                idx = key_end + sep_len + 1 + ws_len + val_len;
+                continue;
+            }
+        }
+        idx = key_end;
+    }
+    out
+}
+
+fn shannon_entropy(s: &str) -> f64 {
+    let mut counts = [0usize; 256];
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let len = bytes.len() as f64;
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / len;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 fn redact_bearer_tokens(input: &str, findings: &mut Vec<Finding>) -> String {
@@ -354,5 +473,15 @@ mod tests {
         assert_eq!(res.findings.len(), 2);
         assert!(res.sanitized.contains("[REDACTED:BEARER_TOKEN]"));
         assert!(res.sanitized.contains("[REDACTED:ENCODED_SECRET]"));
+    }
+
+    #[test]
+    fn redacts_db_url_password_and_high_entropy_assignment() {
+        let r = SecretRedactor::new();
+        let sample = "DATABASE_URL=postgres://admin:S3cr3tPass!@db.internal:5432/prod api_key=\"a9F2kL8mQ4xZ7wP1rT6vY3nB\"";
+        let res = r.redact(sample);
+        assert_eq!(res.findings.len(), 2);
+        assert!(res.sanitized.contains("postgres://admin:[REDACTED:CONNECTION_PASSWORD]@db.internal:5432/prod"));
+        assert!(res.sanitized.contains("[REDACTED:HIGH_ENTROPY_SECRET]"));
     }
 }

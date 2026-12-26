@@ -1,78 +1,65 @@
 # IronGate
 
-**Zero-dependency Rust MCP Firewall & Flight Recorder for AI Coding Agents.**
+**Zero-dependency Rust MCP Firewall, Secret Scanner, SARIF Exporter & SHA-256 Flight Recorder for AI Coding Agents.**
 
-IronGate sits transparently between any MCP-compatible AI agent (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) and its MCP servers — redacting secrets before they hit LLM context windows, blocking dangerous tool calls, and recording a tamper-evident SHA-256 hash-chained audit log.
+IronGate sits transparently between any MCP-compatible AI agent (Claude Code, Cursor, Codex, OpenCode, Gemini CLI) and its MCP servers — redacting secrets before they hit LLM context windows, blocking dangerous tool calls, enforcing per-tool rate limits and approval gates, and recording a tamper-evident SHA-256 hash-chained audit log.
 
-## Architecture
+## Try it in 10 seconds
 
-```text
-AI Agent (Cursor / Claude Code / Codex / OpenCode)
-   │  stdio JSON-RPC 2.0
-   ▼
-irongate proxy
-   ├── irongate-redact   (API keys, tokens, JWTs, PEM private keys)
-   ├── irongate-policy   (deny/allow tools, shell/SQL guards, SSRF, path traversal)
-   └── irongate-recorder (append-only SHA-256 hash-chained JSONL flight log)
-   │
-   ▼
-Downstream MCP Server
+```bash
+cargo build --release --bin irongate
+irongate demo demo.jsonl
+irongate stats demo.jsonl
+irongate verify-log demo.jsonl
+irongate export demo.jsonl --format md
+irongate inspect demo.jsonl --port 8787
 ```
 
-### Workspace Crates
+## Workspace Crates (0 External Dependencies)
 
 | Crate | Responsibility |
 |---|---|
 | `irongate-core` | Decision model, severity, JSON-RPC 2.0 extraction/error framing |
-| `irongate-redact` | Secret scanner & redactor (GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe, JWT, PEM) |
-| `irongate-policy` | Declarative TOML policy engine (tool lists, commands, SSRF hosts, traversal) |
-| `irongate-recorder` | Pure-Rust FIPS 180-4 SHA-256 hash-chained audit recorder & tamper verifier |
-| `irongate-proxy` | Transparent stdio MCP proxy pipeline (`enforce` & `audit` modes) |
+| `irongate-redact` | Secret scanner & redactor (GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe, JWT, PEM, Bearer, base64, DB URL passwords, high-entropy assignments) |
+| `irongate-policy` | TOML policy engine, `strict`/`balanced`/`audit` presets, rate limiting, SQL/SSRF/path/prompt-injection guards, approval gates |
+| `irongate-recorder` | Pure-Rust FIPS 180-4 SHA-256 hash-chained audit recorder, verifier, replay, stats, JSON/CSV/Markdown exports |
+| `irongate-proxy` | Transparent stdio MCP proxy pipeline (`enforce` & `audit` modes, interactive TTY approval) |
 | `irongate-inspector` | Zero-dependency local loopback HTTP API & dark-mode flight-log dashboard |
-| `irongate-cli` | Single `irongate` binary |
+| `irongate-cli` | Single `irongate` binary (`~460 KB` release) |
 
-## Quick Start
+## CLI Reference
 
 ```bash
-cargo build --release
-cargo test --workspace
+# Initialize policy (balanced, strict, or audit)
+irongate init --preset strict
 
-# Create default policy
-irongate init
-
-# Test a tool call against policy
+# Evaluate a single tool call
 irongate check bash '{"cmd":"rm -rf /"}'
-
-# Redact secrets
-irongate redact "token=ghp_1234567890abcdefghijklmnop"
+irongate check sql '{"q":"DELETE FROM users"}'
 
 # Scan a repository for leaked secrets (text or GitHub SARIF 2.1.0)
 irongate scan .
 irongate scan . --format sarif > results.sarif
 
-# Wrap any MCP server transparently
-irongate proxy --policy irongate.toml --log flight.jsonl -- fulcrum mcp
+# Install git pre-commit secret scanner hook
+irongate hook install
 
-# Verify audit log integrity
+# Wrap any MCP server transparently (optional --interactive TTY approvals)
+irongate proxy --policy irongate.toml --log flight.jsonl --interactive -- fulcrum mcp
+
+# Inspect, verify, and export audit logs
 irongate verify-log flight.jsonl
-
-# Replay & filter recorded events
 irongate replay flight.jsonl --action block
 irongate stats flight.jsonl
-
-# Launch local dark-mode web inspector (http://127.0.0.1:8787)
+irongate export flight.jsonl --format md
 irongate inspect flight.jsonl --port 8787
 ```
 
-## Roadmap
+## Documentation
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security Model](docs/SECURITY.md)
+- [Changelog](CHANGELOG.md)
+- MCP configs: `integrations/claude_code/`, `integrations/opencode/`, `integrations/codex/`
 
-- [x] Zero-dependency Rust workspace core (7 crates)
-- [x] Secret redaction (incl. Bearer & base64-encoded secrets)
-- [x] Policy engine (`allowed_roots`, commands, SSRF, traversal, prompt-injection)
-- [x] SHA-256 flight recorder, replay, stats, and tamper verifier
-- [x] Zero-dependency local web inspector (`irongate inspect`)
-- [x] Repository secret scanner with SARIF 2.1.0 output (`irongate scan`)
-- [x] Approval gates (`require_approval_tools`) & GitHub Actions CI
-- [ ] HTTP/SSE MCP transport proxy
-- [ ] WASM policy plugins
-- [ ] VS Code / Cursor extension
+## License
+MIT
