@@ -1,4 +1,6 @@
-//! Transparent MCP stdio firewall proxy pipeline.
+//! Transparent MCP stdio and HTTP firewall proxy pipeline.
+
+pub mod http_proxy;
 
 use irongate_core::{
     extract_json_id, extract_json_string, jsonrpc_error, parse_tool_call, Decision, FirewallMode,

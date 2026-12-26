@@ -3,6 +3,7 @@
 use irongate_core::{json_escape, Decision, ToolCallRequest};
 use irongate_inspector::serve_inspector;
 use irongate_policy::{PolicyConfig, PolicyEngine};
+use irongate_proxy::http_proxy::run_http_proxy;
 use irongate_proxy::{run_stdio_proxy, ApprovalCallback, FirewallPipeline};
 use irongate_recorder::{
     compute_stats, export_csv, export_json, load_events, render_markdown_report, verify_chain,
@@ -102,6 +103,7 @@ fn main() -> ExitCode {
         "hook" => cmd_hook(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "proxy" => cmd_proxy(&args[1..]),
+        "proxy-http" => cmd_proxy_http(&args[1..]),
         other => {
             eprintln!("Unknown command: '{}'. Run `irongate help` for usage.", other);
             ExitCode::from(2)
@@ -125,6 +127,7 @@ USAGE:\n\
     irongate hook install                                 Install git pre-commit secret scanner hook\n\
     irongate inspect <flight.jsonl> [--port 8787]         Launch local web flight inspector\n\
     irongate proxy [--policy <file>] [--log <file>] [--interactive] -- <cmd> [args...]\n\
+    irongate proxy-http --upstream <http://...> [--listen 127.0.0.1:9090] [--policy <file>] [--log <file>]\n\
     irongate version                                      Print version\n",
         VERSION
     );
@@ -532,6 +535,36 @@ fn cmd_proxy(args: &[String]) -> ExitCode {
 
     match run_stdio_proxy(Arc::new(pipeline), &child_cmd[0], &child_cmd[1..]) {
         Ok(code) => ExitCode::from(code as u8),
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_proxy_http(args: &[String]) -> ExitCode {
+    let Some(upstream) = find_flag_value(args, "--upstream") else {
+        eprintln!("Usage: irongate proxy-http --upstream <http://host:port/path> [--listen 127.0.0.1:9090] [--policy <file>] [--log <file>]");
+        return ExitCode::from(2);
+    };
+    let listen = find_flag_value(args, "--listen").unwrap_or("127.0.0.1:9090");
+    let cfg = match load_policy_from_flags(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let recorder = find_flag_value(args, "--log").and_then(|p| match FlightRecorder::open(p) {
+        Ok(r) => Some(Arc::new(Mutex::new(r))),
+        Err(e) => {
+            eprintln!("Warning: {}", e);
+            None
+        }
+    });
+    let pipeline = Arc::new(FirewallPipeline::new(PolicyEngine::new(cfg), recorder));
+    match run_http_proxy(pipeline, listen, upstream) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{}", e);
             ExitCode::from(1)
