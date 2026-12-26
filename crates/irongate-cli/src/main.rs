@@ -659,3 +659,52 @@ fn find_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use irongate_core::now_unix_ms;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_demo_verify_stats_diff_and_export_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("irongate_cli_{}", now_unix_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("a.jsonl").display().to_string();
+        let f2 = dir.join("b.jsonl").display().to_string();
+
+        assert_eq!(cmd_demo(&s(&[&f1])), ExitCode::SUCCESS);
+        assert_eq!(cmd_demo(&s(&[&f2])), ExitCode::SUCCESS);
+        assert_eq!(cmd_verify_log(&s(&[&f1])), ExitCode::SUCCESS);
+        assert_eq!(cmd_stats(&s(&[&f1])), ExitCode::SUCCESS);
+        assert_eq!(cmd_diff(&s(&[&f1, &f2])), ExitCode::SUCCESS);
+        assert_eq!(cmd_export(&s(&[&f1, "--format", "json"])), ExitCode::SUCCESS);
+        assert_eq!(cmd_export(&s(&[&f1, "--format", "csv"])), ExitCode::SUCCESS);
+        assert_eq!(cmd_export(&s(&[&f1, "--format", "md"])), ExitCode::SUCCESS);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_check_and_scan_detect_violations() {
+        assert_eq!(
+            cmd_check(&s(&["bash", r#"{"cmd":"rm -rf /"}"#])),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            cmd_check(&s(&["read_file", r#"{"path":"src/main.rs"}"#])),
+            ExitCode::SUCCESS
+        );
+
+        let dir = std::env::temp_dir().join(format!("irongate_scan_{}", now_unix_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("leak.txt"), "token=ghp_1234567890abcdefghijklmnop\n").unwrap();
+        let d_str = dir.display().to_string();
+        assert_eq!(cmd_scan(&s(&[&d_str, "--format", "sarif"])), ExitCode::from(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
